@@ -1,0 +1,3 @@
+[submodule "mpv-helpers"]
+	path = mpv-helpers
+	url = https://github.com/ExiledEye/mpv-helpers.git
