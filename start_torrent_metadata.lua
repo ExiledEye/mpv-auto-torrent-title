@@ -4,7 +4,7 @@
 
     start_torrent_metadata.lua
     Author: Exiled Eye
-    Version: 1.0.1
+    Version: 1.0.2
     Description: Local server starter module.
 
     Copyright (c) 2026 Exiled Eye
@@ -12,58 +12,53 @@
     Refer to the LICENSE file for details.
 ]]
 
-local options = { -- Options which can be changed in the mpv-auto-torrent-title.conf file
-    use_stremio_service = true,
-    fallback_to_torrentmetadata = false,
-    stremio_endpoint = "undefined",
-    
-    use_local_server = false,
-    fallback_to_local = false,
-    skip_local_check = false,
-    stop_server_on_exit = true,
-    server_path = "undefined",
-    local_server_url = "undefined",
-    remote_server_url = "undefined",
-    torrent_port = "undefined",
+local loghelper = require("loghelper")
+local M = {}
 
-    set_title_when = "undefined",
-    verbose_infolog = false,
-    verbose_debuglog = false,
-    verbose_osdlog = false,
-    enable_cache = true,
-    cache_file_path = "undefined",
-
-    trim = "undefined",
-    trim_extension= true,
-    trim_spacing = false,
-    trim_delete = true,
-    trim_suffix_only = true,
-    trim_preserve_middle = true,
-    trim_protect_prefixes = true,
-
-    check_updates = true,
-    update_check_interval = 72
-}
-require("mp.options").read_options(options, "mpv-auto-torrent-title")
--- Kept the full table load even if not strictly needed to avoid mpv console warnings spam
-local loghelper = require "loghelper"
 local server_process = nil
-local is_windows = package.config:sub(1,1) == "\\"
-local is_mac = package.config:sub(1,1) == "/" and os.execute("uname") == 0
-local is_linux = not is_windows and not is_mac -- Unused
+local shutdown_registered = false
+local is_windows = package.config:sub(1, 1) == "\\"
 
-loghelper.consolelog_debug(options.verbose_debuglog,"Local torrent-metadata server starter loaded")
+local function stop_server(options)
+    loghelper.consolelog_debug(options.verbose_debuglog, "Stopping torrent-metadata server...")
 
--- Start server, requires pnpm.
-local function start_server()
-    loghelper.consolelog_debug(options.verbose_debuglog,"Starting torrent-metadata server...")
+    if server_process and server_process.pid then
+        local pid = tostring(server_process.pid)
+        loghelper.consolelog_debug(options.verbose_debuglog, "Killing server PID " .. pid)
 
-    local args
-    if is_windows then
-        args = {"cmd", "/c", "cd", "/d", options.server_path, "&&", "pnpm", "dev"}
-    else
-        args = {"sh", "-c", "cd '" .. options.server_path .. "' && pnpm dev"}
+        mp.command_native({
+            name = "subprocess",
+            playback_only = false,
+            args = is_windows
+                and { "taskkill", "/PID", pid, "/F", "/T" }
+                or { "kill", "-9", pid }
+        })
+
+        server_process = nil
+        return
     end
+
+    loghelper.consolelog_debug(options.verbose_debuglog, "No tracked PID; attempting fallback to kill 'node'")
+    mp.command_native({
+        name = "subprocess",
+        playback_only = false,
+        args = is_windows
+            and { "taskkill", "/F", "/IM", "node.exe", "/T" }
+            or { "pkill", "-f", "node" }
+    })
+end
+
+function M.start(options)
+    if options.server_path == "undefined" or options.server_path == "" then
+        mp.msg.error("Local server path not defined: cannot start local server. Please set server_path in mpv-auto-torrent-title.conf")
+        return
+    end
+
+    loghelper.consolelog_debug(options.verbose_debuglog, "Starting torrent-metadata server at: " .. options.server_path)
+
+    local args = is_windows
+        and { "cmd", "/c", "cd", "/d", options.server_path, "&&", "pnpm", "dev" }
+        or { "sh", "-c", "cd '" .. options.server_path .. "' && pnpm dev" }
 
     local res = mp.command_native({
         name = "subprocess",
@@ -74,63 +69,17 @@ local function start_server()
 
     server_process = res or {}
     if server_process.pid then
-        loghelper.consolelog_info(options.verbose_infolog,"Server start command executed, PID=" .. tostring(server_process.pid))
+        loghelper.consolelog_info(options.verbose_infolog, "Server start command executed, PID=" .. tostring(server_process.pid))
     else
-        loghelper.consolelog_info(options.verbose_infolog,"Server start command executed (no PID).")
+        loghelper.consolelog_info(options.verbose_infolog, "Server start command executed (no PID).")
+    end
+
+    if options.stop_server_on_exit and not shutdown_registered then
+        shutdown_registered = true
+        mp.register_event("shutdown", function()
+            stop_server(options)
+        end)
     end
 end
 
--- Stop server
-local function stop_server()
-    loghelper.consolelog_debug(options.verbose_debuglog,"Stopping torrent-metadata server...")
-
-    if server_process and server_process.pid then
-        local pid = tostring(server_process.pid)
-        loghelper.consolelog_debug(options.verbose_debuglog,"Killing server PID " .. pid)
-
-        if is_windows then
-            mp.command_native({
-                name = "subprocess",
-                playback_only = false,
-                args = {"taskkill", "/PID", pid, "/F", "/T"}
-            })
-        else
-            mp.command_native({
-                name = "subprocess",
-                playback_only = false,
-                args = {"kill", "-9", pid}
-            })
-        end
-
-        server_process = nil
-        return
-    end
-
-    loghelper.consolelog_debug(options.verbose_debuglog,"No tracked PID for server; attempting fallback to kill any 'node' processes")
-    if is_windows then
-        mp.command_native({
-            name = "subprocess",
-            playback_only = false,
-            args = {"taskkill", "/F", "/IM", "node.exe", "/T"}
-        })
-    else
-        mp.command_native({
-            name = "subprocess",
-            playback_only = false,
-            args = {"pkill", "-f", "node"}
-        })
-    end
-end
-
--- Load script
-if options.server_path ~= "undefined" then
-    loghelper.consolelog_debug(options.verbose_debuglog,"server_path = " .. tostring(options.server_path))
-    start_server()
-else
-    mp.msg.error("Local server path not defined: cannot start local server. Please set server_path in mpv-auto-torrent-title.conf")
-end
-
--- Kill server based on choosen option
-if options.stop_server_on_exit then
-    mp.register_event("shutdown", stop_server)
-end
+return M
